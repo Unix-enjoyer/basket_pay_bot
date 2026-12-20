@@ -23,6 +23,8 @@ from database import (
     set_price,
     get_all_guests,
     get_guests_with_user_id,
+    is_registration_open,
+    set_registration_open,
     get_awaiting_receipt_user_ids,
     clear_awaiting_receipt,
     remove_guest,
@@ -37,7 +39,7 @@ from database import (
 )
 from code_generator import generate_code
 from handlers.keyboards import (
-    ADMIN_HELP_TEXT, YES_NO_KEYBOARD, ADMIN_KEYBOARD,
+    ADMIN_HELP_TEXT, YES_NO_KEYBOARD, get_admin_keyboard,
     BTN_YES, BTN_NO,
 )
 from logger_setup import logger
@@ -118,7 +120,7 @@ async def handle_price_notify_yn_answer(update: Update, context: ContextTypes.DE
         clear_admin_pending_action(admin_id)
         await update.message.reply_text(
             "👌 Хорошо, сообщения не отправлены. У тех, кто начал регистрацию раньше, остаётся старая цена.",
-            reply_markup=ADMIN_KEYBOARD,
+            reply_markup=get_admin_keyboard(),
         )
         return
 
@@ -152,7 +154,43 @@ async def handle_price_notify_yn_answer(update: Update, context: ContextTypes.DE
     report = f"✅ Готово. Сообщение о новой цене отправлено: {sent}."
     if failed:
         report += f"\n⚠️ Не доставлено: {failed} (возможно, заблокировали бота)."
-    await update.message.reply_text(report, reply_markup=ADMIN_KEYBOARD)
+    await update.message.reply_text(report, reply_markup=get_admin_keyboard())
+
+
+# ==================== ОТКРЫТЬ / ЗАКРЫТЬ РЕГИСТРАЦИЮ ЧЕРЕЗ БОТА ====================
+
+@admin_only
+async def stop_registration(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Нажата кнопка «Стоп регистрация»."""
+    if not is_registration_open():
+        await update.message.reply_text("ℹ️ Регистрация уже закрыта.", reply_markup=get_admin_keyboard())
+        return
+
+    set_registration_open(False)
+    logger.info(f"Регистрация через бота закрыта администратором {update.effective_user.id}")
+    await update.message.reply_text(
+        "⛔ Регистрация через бота закрыта.\n\n"
+        "Бот не принимает чеки и никого не добавляет автоматически. "
+        "Ручное добавление гостей работает как обычно.\n\n"
+        "Чтобы открыть регистрацию снова, нажми «▶️ Начать регистрацию».",
+        reply_markup=get_admin_keyboard(),
+    )
+
+
+@admin_only
+async def start_registration(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Нажата кнопка «Начать регистрацию»."""
+    if is_registration_open():
+        await update.message.reply_text("ℹ️ Регистрация уже открыта.", reply_markup=get_admin_keyboard())
+        return
+
+    set_registration_open(True)
+    logger.info(f"Регистрация через бота открыта администратором {update.effective_user.id}")
+    await update.message.reply_text(
+        "▶️ Регистрация через бота открыта.\n\n"
+        "Бот снова принимает чеки и выдаёт коды после оплаты.",
+        reply_markup=get_admin_keyboard(),
+    )
 
 
 # ==================== СПИСОК ОПЛАТИВШИХ ====================
@@ -219,7 +257,7 @@ async def _finish_add_guest(update: Update, tag_or_phone: str, comment) -> None:
     text = f"✅ Гость добавлен вручную.\n\n🎟 Код входа: {code}\n📋 Данные гостя: {tag_or_phone}"
     if comment:
         text += f"\n✏️ Комментарий: {comment}"
-    await update.message.reply_text(text, reply_markup=ADMIN_KEYBOARD)
+    await update.message.reply_text(text, reply_markup=get_admin_keyboard())
 
 
 # ==================== УДАЛЕНИЕ ГОСТЯ ====================

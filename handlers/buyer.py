@@ -33,6 +33,7 @@ from database import (
     mark_payment_sent,
     add_guest,
     receipt_exists,
+    is_registration_open,
 )
 from code_generator import generate_code
 from receipt_parser import extract_text_from_pdf, parse_receipt_text, ReceiptParseError
@@ -57,6 +58,19 @@ ERROR_RECEIVER = "⚠️ Номер счёта получателя в чеке 
 ERROR_DUPLICATE = "⚠️ Этот чек уже был обработан. Повторно использовать его для оформления билета нельзя."
 ERROR_AMOUNT = f"⚠️ Сумма в чеке меньше стоимости билета. Свяжись с организаторами{ORGANIZERS_TEXT}, чтобы уточнить дальнейшие действия." + ORGANIZERS_NOTE
 ERROR_NOT_GROUP_MEMBER = "⚠️ Регистрация через бота доступна только участникам нашей группы."
+
+# Организаторы по одному на строку — для сообщения «Регистрация закрыта»
+_organizers_list = [o.strip() for o in ORGANIZERS.split(",") if o.strip()]
+
+# Сообщение, когда админ нажал «Стоп регистрация» (обычный текст, без HTML-разметки)
+REGISTRATION_CLOSED_TEXT = (
+    "1️⃣ Регистрация через бота закрыта\n\n"
+    "К сожалению (или к счастью), места на BasketFest закончились!\n\n"
+    "И вовсе не потому, что бот достал нас своими «Пришлите чек в формате PDF» 😂\n\n"
+    "Если вы всё ещё очень хотите попасть на фест, написать можно исключительно двум администраторам:\n"
+    + ("\n".join(_organizers_list) + "\n\n" if _organizers_list else "\n")
+    + "Они постараются найти возможность принять вас!"
+)
 
 # Номер телефона в формате +7 123 456 78 90 (пробелы не обязательны)
 PHONE_RE = re.compile(r"^\+7\s*\d{3}\s*\d{3}\s*\d{2}\s*\d{2}$")
@@ -183,6 +197,14 @@ async def start_purchase(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     """Нажата кнопка «Зарегистрироваться»."""
     user = update.effective_user
 
+    # Регистрация закрыта админом. Исключение — тот, кто уже прислал чек и ждёт ввода телефона:
+    # он заплатил, ему нужно дорегистрироваться.
+    if not is_registration_open():
+        in_progress = get_pending_purchase(user.id)
+        if in_progress is None or in_progress["stage"] != "awaiting_phone":
+            await update.message.reply_text(REGISTRATION_CLOSED_TEXT)
+            return
+
     if not await is_group_member(context, user.id):
         await update.message.reply_text(ERROR_NOT_GROUP_MEMBER)
         return
@@ -215,6 +237,10 @@ async def handle_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     """Обрабатывает присланный PDF-чек."""
     user = update.effective_user
     document = update.message.document
+
+    if not is_registration_open():
+        await update.message.reply_text(REGISTRATION_CLOSED_TEXT)
+        return
 
     pending = get_pending_purchase(user.id)
     if pending is None or pending["stage"] != "awaiting_receipt":

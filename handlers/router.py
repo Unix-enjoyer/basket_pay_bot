@@ -26,7 +26,7 @@ from database import is_admin, get_admin_pending_action, get_pending_purchase
 from handlers.keyboards import (
     BTN_BUY_TICKET, BTN_SET_PRICE, BTN_GUEST_LIST, BTN_ADD_GUEST, BTN_REMOVE_GUEST,
     BTN_ADD_ADMIN, BTN_REMOVE_ADMIN, BTN_ADMIN_LIST, BTN_STATS, BTN_CANCEL_LAST_CHECKIN,
-    BTN_HELP, BTN_BROADCAST, ADMIN_BUTTON_TEXTS, LEGACY_BUY_TICKET_TEXTS,
+    BTN_HELP, BTN_BROADCAST, BTN_STOP_REG, BTN_START_REG, ADMIN_BUTTON_TEXTS, LEGACY_BUY_TICKET_TEXTS,
 )
 from handlers.buyer import start_purchase, handle_phone_answer
 from handlers import admin as admin_handlers
@@ -47,6 +47,8 @@ BUTTON_HANDLERS = {
     BTN_CANCEL_LAST_CHECKIN: admin_handlers.cancel_last_checkin,
     BTN_HELP: admin_handlers.help_command,
     BTN_BROADCAST: admin_handlers.start_broadcast,
+    BTN_STOP_REG: admin_handlers.stop_registration,
+    BTN_START_REG: admin_handlers.start_registration,
 }
 
 

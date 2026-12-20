@@ -65,19 +65,22 @@ def main() -> None:
     app = Application.builder().token(BOT_TOKEN).post_init(post_init).build()
 
     # --- Команды ---
-    app.add_handler(CommandHandler("start", start_command))
-    app.add_handler(CommandHandler("help", help_command))
+    # Бот отвечает только в личных чатах: в групповом чате (например, чате турнира) он молчит.
+    private = filters.ChatType.PRIVATE
+
+    app.add_handler(CommandHandler("start", start_command, filters=private))
+    app.add_handler(CommandHandler("help", help_command, filters=private))
     # Назначение/снятие админа обязательно идёт через reply на пересланное сообщение,
     # поэтому это остаётся командой, а не кнопкой
-    app.add_handler(CommandHandler("myid", myid_command))
-    app.add_handler(CommandHandler("add_admin", add_admin_command))
-    app.add_handler(CommandHandler("remove_admin", remove_admin_command))
+    app.add_handler(CommandHandler("myid", myid_command, filters=private))
+    app.add_handler(CommandHandler("add_admin", add_admin_command, filters=private))
+    app.add_handler(CommandHandler("remove_admin", remove_admin_command, filters=private))
 
     # --- Файлы (чеки) ---
-    app.add_handler(MessageHandler(filters.Document.PDF, handle_receipt))
+    app.add_handler(MessageHandler(filters.Document.PDF & private, handle_receipt))
 
     # --- Весь остальной текст (кнопки, ответы в диалогах, коды на входе) ---
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & private, handle_text))
 
     logger.info("Бот запускается...")
     app.run_polling(allowed_updates=Update.ALL_TYPES)

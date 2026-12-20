@@ -105,6 +105,14 @@ def init_db() -> None:
             )
         """)
 
+        # Настройки бота (сейчас — только «открыта ли регистрация через бота»)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS bot_settings (
+                key     TEXT PRIMARY KEY,
+                value   TEXT NOT NULL
+            )
+        """)
+
         conn.execute("""
             CREATE TABLE IF NOT EXISTS admin_pending_actions (
                 admin_id    INTEGER PRIMARY KEY,
@@ -243,6 +251,24 @@ def get_pending_purchase(user_id: int):
 def clear_pending_purchase(user_id: int) -> None:
     with get_connection() as conn:
         conn.execute("DELETE FROM pending_purchases WHERE user_id = ?", (user_id,))
+
+
+# ==================== РЕГИСТРАЦИЯ ЧЕРЕЗ БОТА: ОТКРЫТА / ЗАКРЫТА ====================
+
+def is_registration_open() -> bool:
+    """Принимает ли бот регистрации. Если настройка ещё не задана — регистрация открыта."""
+    with get_connection() as conn:
+        row = conn.execute("SELECT value FROM bot_settings WHERE key = 'registration_open'").fetchone()
+    return row is None or row["value"] != "0"
+
+
+def set_registration_open(is_open: bool) -> None:
+    with get_connection() as conn:
+        conn.execute(
+            """INSERT INTO bot_settings (key, value) VALUES ('registration_open', ?)
+               ON CONFLICT(key) DO UPDATE SET value = excluded.value""",
+            ("1" if is_open else "0",),
+        )
 
 
 # ==================== НЕЗАВЕРШЁННЫЕ ДЕЙСТВИЯ АДМИНОВ ====================

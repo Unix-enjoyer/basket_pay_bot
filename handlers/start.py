@@ -7,8 +7,8 @@
 from telegram import Update
 from telegram.ext import ContextTypes
 
-from database import is_admin
-from handlers.keyboards import BUYER_KEYBOARD, get_admin_keyboard, ADMIN_HELP_TEXT
+from database import is_admin, is_helper, is_recruiter, sync_recruiter
+from handlers.keyboards import get_keyboard_for, ADMIN_HELP_TEXT, HELPER_HELP_TEXT, RECRUITER_HELP_TEXT
 from logger_setup import logger
 
 WELCOME_TEXT = (
@@ -21,8 +21,22 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     user = update.effective_user
     logger.info(f"/start от user_id={user.id} (@{user.username})")
 
+    sync_recruiter(user.id, user.username)
+    recruiter = is_recruiter(user.id)
+    keyboard = get_keyboard_for(user.id)
+
     if is_admin(user.id):
-        await update.message.reply_text(WELCOME_TEXT, reply_markup=get_admin_keyboard())
-        await update.message.reply_text("🔑 Вы администратор.\n\n" + ADMIN_HELP_TEXT)
+        await update.message.reply_text(WELCOME_TEXT, reply_markup=keyboard)
+        help_text = "🔑 Вы администратор.\n\n" + ADMIN_HELP_TEXT
+        if recruiter:
+            help_text += "\n\n" + RECRUITER_HELP_TEXT
+        await update.message.reply_text(help_text)
+    elif is_helper(user.id):
+        help_text = "🧢 Привет! Ты хэлпер Баскет Феста.\n\n" + HELPER_HELP_TEXT
+        if recruiter:
+            help_text += "\n\n" + RECRUITER_HELP_TEXT
+        await update.message.reply_text(help_text, reply_markup=keyboard)
+    elif recruiter:
+        await update.message.reply_text(RECRUITER_HELP_TEXT, reply_markup=keyboard)
     else:
-        await update.message.reply_text(WELCOME_TEXT, reply_markup=BUYER_KEYBOARD)
+        await update.message.reply_text(WELCOME_TEXT, reply_markup=keyboard)

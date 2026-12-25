@@ -53,6 +53,16 @@ PAYMENT_QR_PATH = os.getenv("PAYMENT_QR_PATH", "").strip()
 # Если оставить пустым — в репликах про организаторов список просто не показывается.
 ORGANIZERS = os.getenv("ORGANIZERS", "").strip()
 
+# Рекрутеры хэлперов: RECRUITERS=@username1, @username2
+# Сравнение имён без учёта регистра. Пустой список отключает рассмотрение заявок.
+RECRUITERS = tuple(dict.fromkeys(
+    name.strip().lstrip("@").lower()
+    for name in os.getenv("RECRUITERS", "").split(",")
+    if name.strip().lstrip("@")
+))
+RECRUITERS_TEXT = ", ".join(f"@{name}" for name in RECRUITERS)
+
+
 # ID группы в Telegram, участникам которой разрешено покупать билеты.
 # Число вида -1001234567890 (у супергрупп всегда отрицательное).
 # Как узнать: добавить в группу любого бота-помощника (например @RawDataBot) на минуту.

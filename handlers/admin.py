@@ -18,6 +18,11 @@ from config import ORGANIZERS
 
 from database import (
     is_admin,
+    is_helper,
+    is_recruiter,
+    add_helper,
+    remove_helper,
+    get_all_helpers,
     add_admin,
     remove_admin,
     set_price,
@@ -39,7 +44,7 @@ from database import (
 )
 from code_generator import generate_code
 from handlers.keyboards import (
-    ADMIN_HELP_TEXT, YES_NO_KEYBOARD, get_admin_keyboard,
+    ADMIN_HELP_TEXT, RECRUITER_HELP_TEXT, YES_NO_KEYBOARD, get_keyboard_for,
     BTN_YES, BTN_NO,
 )
 from logger_setup import logger
@@ -51,6 +56,17 @@ def admin_only(func):
         user = update.effective_user
         if not is_admin(user.id):
             await update.message.reply_text("⛔ Эта функция доступна только администраторам.")
+            return
+        return await func(update, context)
+    return wrapper
+
+
+def staff_only(func):
+    """Разрешает действие администратору или хэлперу (помощнику на входе)."""
+    async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        user = update.effective_user
+        if not (is_admin(user.id) or is_helper(user.id)):
+            await update.message.reply_text("⛔ Эта функция доступна только администраторам и хэлперам.")
             return
         return await func(update, context)
     return wrapper
@@ -120,7 +136,7 @@ async def handle_price_notify_yn_answer(update: Update, context: ContextTypes.DE
         clear_admin_pending_action(admin_id)
         await update.message.reply_text(
             "👌 Хорошо, сообщения не отправлены. У тех, кто начал регистрацию раньше, остаётся старая цена.",
-            reply_markup=get_admin_keyboard(),
+            reply_markup=get_keyboard_for(update.effective_user.id),
         )
         return
 
@@ -154,7 +170,7 @@ async def handle_price_notify_yn_answer(update: Update, context: ContextTypes.DE
     report = f"✅ Готово. Сообщение о новой цене отправлено: {sent}."
     if failed:
         report += f"\n⚠️ Не доставлено: {failed} (возможно, заблокировали бота)."
-    await update.message.reply_text(report, reply_markup=get_admin_keyboard())
+    await update.message.reply_text(report, reply_markup=get_keyboard_for(update.effective_user.id))
 
 
 # ==================== ОТКРЫТЬ / ЗАКРЫТЬ РЕГИСТРАЦИЮ ЧЕРЕЗ БОТА ====================
@@ -163,7 +179,7 @@ async def handle_price_notify_yn_answer(update: Update, context: ContextTypes.DE
 async def stop_registration(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Нажата кнопка «Стоп регистрация»."""
     if not is_registration_open():
-        await update.message.reply_text("ℹ️ Регистрация уже закрыта.", reply_markup=get_admin_keyboard())
+        await update.message.reply_text("ℹ️ Регистрация уже закрыта.", reply_markup=get_keyboard_for(update.effective_user.id))
         return
 
     set_registration_open(False)
@@ -173,7 +189,7 @@ async def stop_registration(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         "Бот не принимает чеки и никого не добавляет автоматически. "
         "Ручное добавление гостей работает как обычно.\n\n"
         "Чтобы открыть регистрацию снова, нажми «▶️ Начать регистрацию».",
-        reply_markup=get_admin_keyboard(),
+        reply_markup=get_keyboard_for(update.effective_user.id),
     )
 
 
@@ -181,7 +197,7 @@ async def stop_registration(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 async def start_registration(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Нажата кнопка «Начать регистрацию»."""
     if is_registration_open():
-        await update.message.reply_text("ℹ️ Регистрация уже открыта.", reply_markup=get_admin_keyboard())
+        await update.message.reply_text("ℹ️ Регистрация уже открыта.", reply_markup=get_keyboard_for(update.effective_user.id))
         return
 
     set_registration_open(True)
@@ -189,13 +205,13 @@ async def start_registration(update: Update, context: ContextTypes.DEFAULT_TYPE)
     await update.message.reply_text(
         "▶️ Регистрация через бота открыта.\n\n"
         "Бот снова принимает чеки и выдаёт коды после оплаты.",
-        reply_markup=get_admin_keyboard(),
+        reply_markup=get_keyboard_for(update.effective_user.id),
     )
 
 
 # ==================== СПИСОК ОПЛАТИВШИХ ====================
 
-@admin_only
+@staff_only
 async def show_guest_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     guests = get_all_guests()
     if not guests:
@@ -216,7 +232,7 @@ async def show_guest_list(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
 # ==================== ДОБАВЛЕНИЕ ГОСТЯ ВРУЧНУЮ (с комментарием) ====================
 
-@admin_only
+@staff_only
 async def start_add_guest(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Нажата кнопка «Добавить гостя»."""
     set_admin_pending_action(update.effective_user.id, action="add_guest_tag")
@@ -257,7 +273,7 @@ async def _finish_add_guest(update: Update, tag_or_phone: str, comment) -> None:
     text = f"✅ Гость добавлен вручную.\n\n🎟 Код входа: {code}\n📋 Данные гостя: {tag_or_phone}"
     if comment:
         text += f"\n✏️ Комментарий: {comment}"
-    await update.message.reply_text(text, reply_markup=get_admin_keyboard())
+    await update.message.reply_text(text, reply_markup=get_keyboard_for(update.effective_user.id))
 
 
 # ==================== УДАЛЕНИЕ ГОСТЯ ====================
@@ -285,12 +301,17 @@ async def handle_remove_guest_answer(update: Update, context: ContextTypes.DEFAU
 
 @admin_only
 async def show_add_admin_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Нажата кнопка «Добавить админа» — просим прислать ID нового админа."""
+    """Нажата кнопка «Добавить админа» — пошаговая подсказка и ожидание ID."""
     set_admin_pending_action(update.effective_user.id, action="add_admin_id")
     await update.message.reply_text(
-        "👤 Пришли ID человека, которого нужно назначить администратором (только цифры). "
-        "Свой ID он узнаёт, написав боту команду /myid.\n\n"
-        "Можно и по-старому: перешли сюда сообщение этого человека и ответь на него командой /add_admin."
+        "👤 Как назначить администратора\n\n"
+        "1️⃣ Попроси человека открыть этого бота и отправить ему команду /myid. "
+        "Бот ответит: «🆔 Твой ID: 123456789».\n"
+        "2️⃣ Пусть он перешлёт тебе это число.\n"
+        "3️⃣ Пришли это число сюда следующим сообщением (только цифры, без пробелов).\n\n"
+        "Администратор получает все права: цена, гости, рассылка, назначение админов и хэлперов.\n\n"
+        "💡 Запасной способ: напиши /add_admin 123456789 (подставь ID) "
+        "или перешли сюда сообщение этого человека и ответь на него командой /add_admin."
     )
 
 
@@ -305,17 +326,23 @@ async def handle_add_admin_id_answer(update: Update, context: ContextTypes.DEFAU
     add_admin(new_id, tag=None, added_by=update.effective_user.id)
     clear_admin_pending_action(update.effective_user.id)
     logger.info(f"Админ {new_id} назначен по ID пользователем {update.effective_user.id}")
-    await update.message.reply_text(f"✅ Пользователь с ID {new_id} назначен администратором.")
+    await update.message.reply_text(
+        f"✅ Пользователь с ID {new_id} назначен администратором.\n\n"
+        "Пусть он отправит боту /start, чтобы появились кнопки администратора."
+    )
 
 
 @admin_only
 async def show_remove_admin_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Нажата кнопка «Удалить админа» — просим прислать ID."""
+    """Нажата кнопка «Удалить админа» — пошаговая подсказка и ожидание ID."""
     set_admin_pending_action(update.effective_user.id, action="remove_admin_id")
     await update.message.reply_text(
-        "🚫 Пришли ID администратора, у которого нужно снять права (только цифры). "
-        "ID можно посмотреть кнопкой «Список админов».\n\n"
-        "Можно и по-старому: перешли сюда сообщение этого человека и ответь на него командой /remove_admin."
+        "🚫 Как снять права администратора\n\n"
+        "1️⃣ Нажми «👥 Список админов» и найди нужного человека: рядом с ним указан ID.\n"
+        "2️⃣ Пришли этот ID сюда следующим сообщением (только цифры, без пробелов).\n\n"
+        "Главного администратора снять нельзя.\n\n"
+        "💡 Запасной способ: напиши /remove_admin 123456789 (подставь ID) "
+        "или перешли сюда сообщение этого человека и ответь на него командой /remove_admin."
     )
 
 
@@ -331,6 +358,72 @@ async def handle_remove_admin_id_answer(update: Update, context: ContextTypes.DE
         await update.message.reply_text(f"✅ У пользователя с ID {text} сняты права администратора.")
     else:
         await update.message.reply_text("⚠️ Снять права главного администратора нельзя.")
+
+
+# ==================== ДОБАВЛЕНИЕ / СНЯТИЕ ХЭЛПЕРА ====================
+
+@admin_only
+async def show_add_helper_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Нажата кнопка «Добавить хэлпера» — пошаговая подсказка и ожидание ID."""
+    set_admin_pending_action(update.effective_user.id, action="add_helper_id")
+    await update.message.reply_text(
+        "🧢 Как назначить хэлпера\n\n"
+        "1️⃣ Попроси человека открыть этого бота и отправить ему команду /myid. "
+        "Бот ответит: «🆔 Твой ID: 123456789».\n"
+        "2️⃣ Пусть он перешлёт тебе это число.\n"
+        "3️⃣ Пришли это число сюда следующим сообщением (только цифры, без пробелов).\n\n"
+        "Хэлпер может: смотреть список оплативших, добавлять гостей вручную, "
+        "отмечать вход по коду и отменять свою последнюю отметку. Больше ничего ему не доступно."
+    )
+
+
+async def handle_add_helper_id_answer(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Админ прислал ID для назначения хэлпера."""
+    text = update.message.text.strip()
+    if not text.isdigit():
+        await update.message.reply_text("⚠️ ID должен состоять только из цифр. Пришли его ещё раз.")
+        return
+
+    new_id = int(text)
+    clear_admin_pending_action(update.effective_user.id)
+
+    if is_admin(new_id):
+        await update.message.reply_text("⚠️ Этот человек уже администратор — хэлпером его делать не нужно.")
+        return
+    if is_helper(new_id):
+        await update.message.reply_text("ℹ️ Этот человек уже назначен хэлпером.")
+        return
+
+    add_helper(new_id, tag=None, added_by=update.effective_user.id)
+    await update.message.reply_text(
+        f"✅ Пользователь с ID {new_id} назначен хэлпером.\n\n"
+        "Пусть он отправит боту /start, чтобы появились кнопки хэлпера."
+    )
+
+
+@admin_only
+async def show_remove_helper_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Нажата кнопка «Удалить хэлпера» — пошаговая подсказка и ожидание ID."""
+    set_admin_pending_action(update.effective_user.id, action="remove_helper_id")
+    await update.message.reply_text(
+        "🚫 Как снять роль хэлпера\n\n"
+        "1️⃣ Нажми «👥 Список админов» и найди нужного человека в разделе «Хэлперы»: рядом с ним указан ID.\n"
+        "2️⃣ Пришли этот ID сюда следующим сообщением (только цифры, без пробелов)."
+    )
+
+
+async def handle_remove_helper_id_answer(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Админ прислал ID для снятия роли хэлпера."""
+    text = update.message.text.strip()
+    if not text.isdigit():
+        await update.message.reply_text("⚠️ ID должен состоять только из цифр. Пришли его ещё раз.")
+        return
+
+    clear_admin_pending_action(update.effective_user.id)
+    if remove_helper(int(text)):
+        await update.message.reply_text(f"✅ У пользователя с ID {text} снята роль хэлпера.")
+    else:
+        await update.message.reply_text("⚠️ Хэлпер с таким ID не найден. Проверь ID в «Списке админов».")
 
 
 @admin_only
@@ -443,6 +536,21 @@ async def show_admin_list(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         if a["user_id"] == SUPER_ADMIN_ID:
             line += " — главный админ ⭐"
         lines.append(line)
+
+    helpers = get_all_helpers()
+    if helpers:
+        lines += ["", f"🧢 Хэлперы ({len(helpers)}):", ""]
+        for h in helpers:
+            tag = h["tag"]
+            try:
+                chat = await context.bot.get_chat(h["user_id"])
+                if chat.username:
+                    tag = chat.username
+            except Exception as e:
+                logger.warning(f"Не удалось получить тег хэлпера {h['user_id']}: {e}")
+            name = f"@{tag}" if tag else "(без тега)"
+            lines.append(f"🧢 {name} — ID {h['user_id']}")
+
     await update.message.reply_text("\n".join(lines))
 
 
@@ -467,7 +575,7 @@ async def handle_entry_code(update: Update, context: ContextTypes.DEFAULT_TYPE, 
     await update.message.reply_text(f"✅ Гость {result['tag_or_phone']} найден. Вход отмечен. Добро пожаловать на Баскет Фест! 🏀")
 
 
-@admin_only
+@staff_only
 async def cancel_last_checkin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Нажата кнопка «Отменить последний вход» — отменяет именно последний вход ЭТОГО админа."""
     admin_id = update.effective_user.id
@@ -586,4 +694,7 @@ async def show_stats(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 @admin_only
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await update.message.reply_text(ADMIN_HELP_TEXT)
+    text = ADMIN_HELP_TEXT
+    if is_recruiter(update.effective_user.id):
+        text += "\n\n" + RECRUITER_HELP_TEXT
+    await update.message.reply_text(text)

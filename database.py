@@ -8,6 +8,9 @@
   payments            — оплаты по чекам (один чек = один билет)
   guests              — выданные коды входа (= "билеты"), включая добавленных вручную
   admins              — список администраторов
+  helpers             — список хэлперов
+  recruiters          — известные ID рекрутеров из .env
+  helper_applications — заявки и история решений
   price_history       — история изменений цены
   pending_purchases   — незавершённые покупки обычных пользователей (ждём чек / телефон)
   admin_pending_actions — незавершённые диалоги с админами (ждём новую цену / тег гостя / код для удаления и т.д.)
@@ -18,10 +21,10 @@
 
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from config import DB_PATH, DEFAULT_PRICE, SUPER_ADMIN_ID
+from config import DB_PATH, DEFAULT_PRICE, SUPER_ADMIN_ID, RECRUITERS
 from logger_setup import logger
 
 
@@ -84,6 +87,45 @@ def init_db() -> None:
                 added_by    INTEGER,
                 added_at    TEXT NOT NULL
             )
+        """)
+
+        # Хэлперы: помощники на входе (видят список гостей, добавляют гостей, отмечают вход)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS helpers (
+                user_id     INTEGER PRIMARY KEY,
+                tag         TEXT,
+                added_by    INTEGER,
+                added_at    TEXT NOT NULL
+            )
+        """)
+
+        # Заявки и известные Telegram ID рекрутеров. Старые таблицы не меняются.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS recruiters (
+                user_id     INTEGER PRIMARY KEY,
+                username    TEXT UNIQUE NOT NULL
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS helper_applications (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id     INTEGER NOT NULL,
+                username    TEXT,
+                full_name   TEXT NOT NULL,
+                status      TEXT NOT NULL DEFAULT 'pending'
+                            CHECK (status IN ('pending', 'approved', 'rejected', 'closed')),
+                created_at  TEXT NOT NULL,
+                decided_at  TEXT,
+                decided_by  INTEGER
+            )
+        """)
+        conn.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS helper_applications_one_pending
+            ON helper_applications(user_id) WHERE status = 'pending'
+        """)
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS helper_applications_user_history
+            ON helper_applications(user_id, id DESC)
         """)
 
         conn.execute("""
@@ -161,6 +203,9 @@ def add_admin(user_id: int, tag: Optional[str], added_by: int) -> None:
             "INSERT OR IGNORE INTO admins (user_id, tag, added_by, added_at) VALUES (?, ?, ?, ?)",
             (user_id, tag, added_by, datetime.now().isoformat()),
         )
+        # Админ — это больше, чем хэлпер: если человек был хэлпером, эта роль ему больше не нужна
+        conn.execute("DELETE FROM helpers WHERE user_id = ?", (user_id,))
+        _close_pending_helper_application(conn, user_id, added_by)
     logger.info(f"Админ {user_id} (@{tag}) добавлен пользователем {added_by}")
 
 
@@ -179,6 +224,182 @@ def remove_admin(user_id: int) -> bool:
         conn.execute("DELETE FROM admins WHERE user_id = ?", (user_id,))
     logger.info(f"Админ {user_id} удалён")
     return True
+
+
+# ==================== ХЭЛПЕРЫ ====================
+
+def is_helper(user_id: int) -> bool:
+    with get_connection() as conn:
+        return conn.execute("SELECT 1 FROM helpers WHERE user_id = ?", (user_id,)).fetchone() is not None
+
+
+def add_helper(user_id: int, tag: Optional[str], added_by: int) -> None:
+    with get_connection() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO helpers (user_id, tag, added_by, added_at) VALUES (?, ?, ?, ?)",
+            (user_id, tag, added_by, datetime.now().isoformat()),
+        )
+        _close_pending_helper_application(conn, user_id, added_by)
+    logger.info(f"Хэлпер {user_id} (@{tag}) добавлен пользователем {added_by}")
+
+
+def get_all_helpers() -> list:
+    """Все хэлперы: user_id, tag (может быть пустым), added_at."""
+    with get_connection() as conn:
+        return conn.execute(
+            "SELECT user_id, tag, added_at FROM helpers ORDER BY added_at"
+        ).fetchall()
+
+
+def remove_helper(user_id: int) -> bool:
+    """Снимает роль хэлпера. Возвращает False, если такого хэлпера не было."""
+    with get_connection() as conn:
+        cur = conn.execute("DELETE FROM helpers WHERE user_id = ?", (user_id,))
+        removed = cur.rowcount > 0
+    if removed:
+        logger.info(f"Хэлпер {user_id} удалён")
+    return removed
+
+
+# ==================== РЕКРУТЕРЫ И ЗАЯВКИ ====================
+
+def _utc_now():
+    return datetime.now(timezone.utc)
+
+
+def sync_recruiter(user_id: int, username: Optional[str]) -> str:
+    """Сверяет актуальный username с .env и сохраняет ID.
+    Возвращает new, known, removed или none.
+    Это не выдаёт права администратора/хэлпера.
+    """
+    username = (username or "").lower()
+    with get_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        current = conn.execute(
+            "SELECT username FROM recruiters WHERE user_id = ?", (user_id,)
+        ).fetchone()
+        if username not in RECRUITERS:
+            if current:
+                conn.execute("DELETE FROM recruiters WHERE user_id = ?", (user_id,))
+                return "removed"
+            return "none"
+        if current and current["username"] == username:
+            return "known"
+        # Если ник перешёл другому аккаунту, старая привязка больше не действует.
+        conn.execute("DELETE FROM recruiters WHERE username = ? OR user_id = ?", (username, user_id))
+        conn.execute("INSERT INTO recruiters(user_id, username) VALUES (?, ?)", (user_id, username))
+        return "new"
+
+
+def is_recruiter(user_id: int) -> bool:
+    """Проверка сохранённого ID по текущему списку из .env (для клавиатуры)."""
+    with get_connection() as conn:
+        row = conn.execute("SELECT username FROM recruiters WHERE user_id = ?", (user_id,)).fetchone()
+    return bool(row and row["username"] in RECRUITERS)
+
+
+def _has_staff_role(conn, user_id: int) -> bool:
+    return bool(conn.execute(
+        "SELECT 1 FROM admins WHERE user_id = ? UNION ALL SELECT 1 FROM helpers WHERE user_id = ?",
+        (user_id, user_id),
+    ).fetchone())
+
+
+def _close_pending_helper_application(conn, user_id: int, decided_by: int) -> None:
+    """Закрывает старую заявку при ручной выдаче роли, не считая это отказом."""
+    conn.execute(
+        """
+        UPDATE helper_applications SET status = 'closed', decided_at = ?, decided_by = ?
+        WHERE user_id = ? AND status = 'pending'
+        """, (_utc_now().isoformat(), decided_by, user_id),
+    )
+
+
+def submit_helper_application(user_id: int, username: Optional[str], full_name: str) -> tuple:
+    """Атомарно создаёт заявку или возвращает причину отказа в подаче.
+    Результат: (created/pending/role/cooldown, число оставшихся суток).
+    """
+    with get_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if _has_staff_role(conn, user_id):
+            return "role", 0
+        row = conn.execute(
+            "SELECT * FROM helper_applications WHERE user_id = ? ORDER BY id DESC LIMIT 1",
+            (user_id,),
+        ).fetchone()
+        if row and row["status"] == "pending":
+            # Актуализируем отображаемое имя, не создавая вторую заявку.
+            conn.execute(
+                "UPDATE helper_applications SET username = ?, full_name = ? WHERE id = ?",
+                (username, full_name, row["id"]),
+            )
+            return "pending", 0
+        now = _utc_now()
+        if row and row["status"] == "rejected":
+            remaining = datetime.fromisoformat(row["decided_at"]) + timedelta(days=7) - now
+            if remaining > timedelta(0):
+                # Округление вверх: даже неполные сутки считаются за день.
+                return "cooldown", remaining.days + bool(remaining.seconds or remaining.microseconds)
+        conn.execute(
+            """
+            INSERT INTO helper_applications(user_id, username, full_name, created_at)
+            VALUES (?, ?, ?, ?)
+            """, (user_id, username, full_name, now.isoformat()),
+        )
+        return "created", 0
+
+
+def get_pending_helper_applications() -> list:
+    with get_connection() as conn:
+        return conn.execute(
+            "SELECT * FROM helper_applications WHERE status = 'pending' ORDER BY id"
+        ).fetchall()
+
+
+def get_pending_helper_application_ids() -> list:
+    return [row["id"] for row in get_pending_helper_applications()]
+
+
+def get_helper_application(application_id: int):
+    with get_connection() as conn:
+        return conn.execute(
+            "SELECT * FROM helper_applications WHERE id = ?", (application_id,)
+        ).fetchone()
+
+
+def decide_helper_application(application_id: int, recruiter_id: int, approve: bool) -> str:
+    """Выдаёт роль и записывает решение в одной транзакции.
+    Другой рекрутер или ручное назначение не смогут обработать заявку повторно.
+    Проверка членства в группе проводится перед вызовом этой функции.
+    """
+    with get_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        recruiter = conn.execute(
+            "SELECT username FROM recruiters WHERE user_id = ?", (recruiter_id,)
+        ).fetchone()
+        if not recruiter or recruiter["username"] not in RECRUITERS:
+            return "forbidden"
+        row = conn.execute(
+            "SELECT * FROM helper_applications WHERE id = ?", (application_id,)
+        ).fetchone()
+        if not row or row["status"] != "pending":
+            return "processed"
+        if _has_staff_role(conn, row["user_id"]):
+            _close_pending_helper_application(conn, row["user_id"], recruiter_id)
+            return "role"
+        now = _utc_now()
+        status = "approved" if approve else "rejected"
+        if approve:
+            conn.execute(
+                "INSERT INTO helpers (user_id, tag, added_by, added_at) VALUES (?, ?, ?, ?)",
+                (row["user_id"], row["username"], recruiter_id, datetime.now().isoformat()),
+            )
+        conn.execute(
+            "UPDATE helper_applications SET status = ?, decided_at = ?, decided_by = ? WHERE id = ?",
+            (status, now.isoformat(), recruiter_id, application_id),
+        )
+        logger.info(f"Заявка хэлпера {application_id}: {status}, рекрутер {recruiter_id}")
+        return status
 
 
 # ==================== ОПЛАТЫ ====================

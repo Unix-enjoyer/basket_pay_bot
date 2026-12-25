@@ -11,7 +11,7 @@
 """
 
 from telegram import Update
-from telegram.ext import Application, CommandHandler, MessageHandler, filters
+from telegram.ext import Application, CallbackQueryHandler, CommandHandler, MessageHandler, filters
 
 from config import BOT_TOKEN, SUPER_ADMIN_ID
 from database import init_db, get_pending_payments
@@ -20,6 +20,7 @@ from logger_setup import logger
 from handlers.start import start_command
 from handlers.buyer import handle_receipt
 from handlers.router import handle_text
+from handlers.recruitment import observe_private_message, review_callback, CALLBACK_PREFIX
 from handlers.admin import add_admin_command, remove_admin_command, help_command, myid_command
 
 
@@ -67,6 +68,10 @@ def main() -> None:
     # --- Команды ---
     # Бот отвечает только в личных чатах: в групповом чате (например, чате турнира) он молчит.
     private = filters.ChatType.PRIVATE
+
+    # Узнаём рекрутера по фактическому username до обработки любого личного сообщения.
+    app.add_handler(MessageHandler(private & filters.UpdateType.MESSAGE, observe_private_message), group=-1)
+    app.add_handler(CallbackQueryHandler(review_callback, pattern=f"^{CALLBACK_PREFIX}"))
 
     app.add_handler(CommandHandler("start", start_command, filters=private))
     app.add_handler(CommandHandler("help", help_command, filters=private))
